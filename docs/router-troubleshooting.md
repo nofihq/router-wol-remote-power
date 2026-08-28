@@ -39,6 +39,20 @@ tailscale version
 again. After the PC and router are healthy, disable key expiry for those two
 unattended devices in the Tailscale Machines page.
 
+After a router power loss, a `tailscaled` process can exist while the CLI says
+`Tailscale is stopped`. Confirm both state and preference:
+
+```sh
+tailscale status
+tailscale debug prefs | grep -E 'WantRunning|LoggedOut'
+```
+
+If `LoggedOut` is `false` and `WantRunning` is `false`, the saved identity is
+still valid. Run `tailscale up`, then start the wake API. The supplied
+`S99wake-api.example` does this automatically and keeps a low-frequency
+background recovery process only while Tailscale is unavailable. This handles
+the case where the router boots before the ISP connection or clock is ready.
+
 Run repeated checks instead of trusting one successful request:
 
 ```bash

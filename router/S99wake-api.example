@@ -4,11 +4,13 @@ ENABLED=${ENABLED:-yes}
 PROG=${PROG:-/opt/bin/python3}
 SCRIPT=${SCRIPT:-/opt/share/pc-control/router_wake.py}
 PIDFILE=${PIDFILE:-/opt/var/run/router-wake-api.pid}
+RECOVERY_PIDFILE=${RECOVERY_PIDFILE:-/opt/var/run/router-wake-api-recovery.pid}
 LOGFILE=${LOGFILE:-/opt/var/log/router-wake-api.log}
 ENVFILE=${ENVFILE:-/opt/share/pc-control/router.env}
 TAILSCALE_REQUIRED=${TAILSCALE_REQUIRED:-yes}
 TAILSCALE_CMD=${TAILSCALE_CMD:-/opt/bin/tailscale}
 TAILSCALE_WAIT_SECONDS=${TAILSCALE_WAIT_SECONDS:-60}
+TAILSCALE_RETRY_SECONDS=${TAILSCALE_RETRY_SECONDS:-30}
 
 load_env() {
   if [ -f "$ENVFILE" ]; then
@@ -26,6 +28,24 @@ is_running() {
   kill -0 "$pid" 2>/dev/null
 }
 
+recovery_is_running() {
+  [ -f "$RECOVERY_PIDFILE" ] || return 1
+  recovery_pid="$(cat "$RECOVERY_PIDFILE" 2>/dev/null)"
+  [ -n "$recovery_pid" ] || return 1
+  kill -0 "$recovery_pid" 2>/dev/null
+}
+
+tailscale_ready() {
+  status_output="$("$TAILSCALE_CMD" status 2>&1)" || return 1
+  echo "$status_output" | grep -q "Tailscale is stopped" && return 1
+  [ -n "$("$TAILSCALE_CMD" ip -4 2>/dev/null)" ]
+}
+
+request_tailscale_online() {
+  tailscale_ready && return 0
+  "$TAILSCALE_CMD" up >/dev/null 2>&1 || true
+}
+
 wait_for_tailscale() {
   [ "$TAILSCALE_REQUIRED" = yes ] || return 0
 
@@ -34,9 +54,11 @@ wait_for_tailscale() {
     return 1
   fi
 
+  request_tailscale_online
+
   waited=0
   while [ "$waited" -lt "$TAILSCALE_WAIT_SECONDS" ]; do
-    if "$TAILSCALE_CMD" status >/dev/null 2>&1 && [ -n "$("$TAILSCALE_CMD" ip -4 2>/dev/null)" ]; then
+    if tailscale_ready; then
       return 0
     fi
     sleep 2
@@ -47,18 +69,11 @@ wait_for_tailscale() {
   return 1
 }
 
-start() {
-  [ "$ENABLED" = yes ] || exit 0
-  load_env
-
+start_api() {
   if is_running; then
     echo "Router wake API already running"
     return 0
   fi
-
-  [ -x "$PROG" ] || { echo "Python not executable: $PROG"; return 1; }
-  [ -f "$SCRIPT" ] || { echo "Script missing: $SCRIPT"; return 1; }
-  wait_for_tailscale || return 1
 
   echo "Starting router wake API"
   nohup "$PROG" "$SCRIPT" >> "$LOGFILE" 2>&1 &
@@ -72,9 +87,47 @@ start() {
   fi
 }
 
+recover_and_start() {
+  while ! wait_for_tailscale; do
+    sleep "$TAILSCALE_RETRY_SECONDS"
+  done
+  rm -f "$RECOVERY_PIDFILE"
+  start_api
+}
+
+start() {
+  [ "$ENABLED" = yes ] || exit 0
+  load_env
+
+  if is_running; then
+    echo "Router wake API already running"
+    return 0
+  fi
+
+  [ -x "$PROG" ] || { echo "Python not executable: $PROG"; return 1; }
+  [ -f "$SCRIPT" ] || { echo "Script missing: $SCRIPT"; return 1; }
+  if wait_for_tailscale; then
+    start_api
+    return $?
+  fi
+
+  if recovery_is_running; then
+    echo "Router wake API recovery already waiting for Tailscale"
+    return 0
+  fi
+
+  echo "Starting background recovery until Tailscale is ready"
+  recover_and_start >> "$LOGFILE" 2>&1 &
+  echo $! > "$RECOVERY_PIDFILE"
+}
+
 stop() {
   load_env
   echo "Stopping router wake API"
+  if recovery_is_running; then
+    kill "$(cat "$RECOVERY_PIDFILE")" 2>/dev/null || true
+  fi
+  rm -f "$RECOVERY_PIDFILE"
   if is_running; then
     pid="$(cat "$PIDFILE")"
     kill "$pid" 2>/dev/null || true
@@ -91,6 +144,8 @@ status() {
   load_env
   if is_running; then
     echo "Router wake API running: $(cat "$PIDFILE")"
+  elif recovery_is_running; then
+    echo "Router wake API waiting for Tailscale: $(cat "$RECOVERY_PIDFILE")"
   else
     echo "Router wake API stopped"
     return 1
