@@ -154,20 +154,30 @@ Register-ScheduledTask `
     -Description 'Private Tailscale API for PC status, suspend, and shutdown.' `
     -Force | Out-Null
 
-if (Get-NetFirewallRule -Name $firewallRuleName -ErrorAction SilentlyContinue) {
-    Remove-NetFirewallRule -Name $firewallRuleName
+$firewallSettings = @{
+    Name          = $firewallRuleName
+    Enabled       = 'True'
+    Direction     = 'Inbound'
+    Action        = 'Allow'
+    Protocol      = 'TCP'
+    LocalAddress  = $PcListenIp
+    LocalPort     = $Port
+    RemoteAddress = $AllowedRemoteAddress
+    Profile       = 'Any'
 }
 
-New-NetFirewallRule `
-    -Name $firewallRuleName `
-    -DisplayName 'Phone WOL Power API (private relay only)' `
-    -Direction Inbound `
-    -Action Allow `
-    -Protocol TCP `
-    -LocalAddress $PcListenIp `
-    -LocalPort $Port `
-    -RemoteAddress $AllowedRemoteAddress `
-    -Profile Any | Out-Null
+if (Get-NetFirewallRule -Name $firewallRuleName -ErrorAction SilentlyContinue) {
+    Set-NetFirewallRule @firewallSettings
+}
+else {
+    New-NetFirewallRule @firewallSettings -DisplayName 'Phone WOL Power API (private relay only)' | Out-Null
+}
+
+# The local HTTP health check cannot tell whether the relay is allowed inbound.
+$activeRule = Get-NetFirewallRule -Name $firewallRuleName -PolicyStore ActiveStore
+if ($activeRule.Enabled -ne 'True' -or $activeRule.Direction -ne 'Inbound' -or $activeRule.Action -ne 'Allow') {
+    throw "The Windows Firewall rule $firewallRuleName is not active as an inbound allow rule."
+}
 
 Start-ScheduledTask -TaskName $taskName
 

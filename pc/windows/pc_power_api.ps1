@@ -121,14 +121,15 @@ namespace PhoneWolPower
         private static extern bool CloseHandle(IntPtr handle);
 
         [DllImport("powrprof.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
+        // PowrProf declares BOOLEAN (one byte), not Win32 BOOL.
+        [return: MarshalAs(UnmanagedType.U1)]
         private static extern bool SetSuspendState(
-            [MarshalAs(UnmanagedType.Bool)] bool hibernate,
-            [MarshalAs(UnmanagedType.Bool)] bool forceCritical,
-            [MarshalAs(UnmanagedType.Bool)] bool disableWakeEvent
+            [MarshalAs(UnmanagedType.U1)] bool hibernate,
+            [MarshalAs(UnmanagedType.U1)] bool forceCritical,
+            [MarshalAs(UnmanagedType.U1)] bool disableWakeEvent
         );
 
-        private static void EnableShutdownPrivilege()
+        public static void EnableShutdownPrivilege()
         {
             IntPtr tokenHandle;
             if (!OpenProcessToken(
@@ -177,7 +178,6 @@ namespace PhoneWolPower
 
         public static void Suspend()
         {
-            EnableShutdownPrivilege();
             if (!SetSuspendState(false, false, false))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -249,6 +249,9 @@ try {
                     }
                 }
                 '/suspend' {
+                    if (-not $TestMode) {
+                        [PhoneWolPower.NativePower]::EnableShutdownPrivilege()
+                    }
                     Write-Host 'Suspend authorized'
                     Send-TextResponse -Context $context -StatusCode 200 -Message 'Suspending...'
                     if ($TestMode) {
